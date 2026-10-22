@@ -1,0 +1,37 @@
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Node.js
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Google OAuth credentials
+credentials.json
+token.json
+client_secret*.json
+
+# Local logs
+*.log
+
+# IDE / OS
+.vscode/
+.DS_Store
+Thumbs.db
+# Nested project environment
+AgentCore-form-ai/.venv/
+
+# Backup Google OAuth token
+token_backup.json
+
+# Backup files
+backup main.py
