@@ -182,7 +182,7 @@ Return this structure:
 
     try:
         response = client.models.generate_content(
-            model="gemini-3.8-flash",
+            model="gemini-3.5-flash",
             contents=prompt,
         )
 
@@ -247,13 +247,13 @@ Return this structure:
     except HTTPException:
         raise
 
-    except Exception:
+    except Exception as exc:
+        import traceback
+        print("Gemini API error:", repr(exc), flush=True)
+        traceback.print_exc()
         raise HTTPException(
             status_code=502,
-            detail=(
-                "Gemini request failed. Check model name, API key, "
-                "network connection and Gemini API access."
-            ),
+            detail="Gemini request failed. Check the FastAPI terminal for details.",
         )
 
 

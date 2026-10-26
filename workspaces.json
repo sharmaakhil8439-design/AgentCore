@@ -34,5 +34,14 @@
     "spreadsheet_url": "https://docs.google.com/spreadsheets/d/1WQxflVeJPKX7D7YkBg6GVBbZMFtvedzIq37zT3qj2no/edit",
     "created_at": "2026-10-20T11:50:56.138719+00:00",
     "sync_enabled": false
+  },
+  {
+    "event_name": "SIH 2027 Registration Form",
+    "form_id": "1Vu1En8LOAROY8iYZoTXFhawMbcwdsP4lmSa6eh5DEkM",
+    "form_edit_url": "https://docs.google.com/forms/d/1Vu1En8LOAROY8iYZoTXFhawMbcwdsP4lmSa6eh5DEkM/edit",
+    "spreadsheet_id": "1Sh63Pq7nLtu3AHhcZBPlgp9sba8fXk34yfFsK0zOiwM",
+    "spreadsheet_url": "https://docs.google.com/spreadsheets/d/1Sh63Pq7nLtu3AHhcZBPlgp9sba8fXk34yfFsK0zOiwM/edit",
+    "created_at": "2026-10-26T11:05:29.460566+00:00",
+    "sync_enabled": false
   }
 ]
