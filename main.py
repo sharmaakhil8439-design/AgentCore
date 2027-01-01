@@ -14,6 +14,15 @@ from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from workspace_manager import create_workspace_for_form
+from rag import (
+    DEFAULT_INDEX_DIR,
+    DEFAULT_PDF_DIR,
+    LocalVectorStore,
+    build_form_query,
+    build_rag_index,
+    format_rag_context,
+    retrieve_relevant_chunks,
+)
 
 
 # =========================================
@@ -41,6 +50,19 @@ client = genai.Client(api_key=api_key) if api_key else None
 
 TOKEN_FILE = BASE_DIR / "token.json"
 
+_rag_store: LocalVectorStore | None = None
+
+
+def get_rag_store(force_reload: bool = False) -> LocalVectorStore | None:
+    """Load and cache the persisted RAG vector store, or return None if absent."""
+    global _rag_store
+    if not LocalVectorStore.exists(DEFAULT_INDEX_DIR):
+        _rag_store = None
+        return None
+    if force_reload or _rag_store is None:
+        _rag_store = LocalVectorStore.load(DEFAULT_INDEX_DIR)
+    return _rag_store
+
 
 # =========================================
 # 2. REQUEST AND BLUEPRINT MODELS
@@ -54,6 +76,14 @@ class EventRequest(BaseModel):
     collect_team_details: bool = True
     team_size_min: int = Field(default=2, ge=1)
     team_size_max: int = Field(default=4, ge=1)
+    use_rag: bool = True
+    rag_top_k: int = Field(default=5, ge=1, le=10)
+
+
+class RagRetrieveRequest(BaseModel):
+    query: str = Field(min_length=1)
+    top_k: int = Field(default=5, ge=1, le=15)
+    min_score: float = Field(default=0.0, ge=-1.0, le=1.0)
 
 
 class FormQuestion(BaseModel):
@@ -128,6 +158,61 @@ def generate_form(request: EventRequest):
         request.team_size_max if request.collect_team_details else 1
     )
 
+    rag_info: dict = {
+        "used": False,
+        "status": "disabled" if not request.use_rag else "index_not_built",
+        "sources": [],
+    }
+    rag_context = ""
+
+    if request.use_rag:
+        rag_store = get_rag_store()
+        if rag_store is not None:
+            try:
+                rag_query = build_form_query(
+                    event_name=request.event_name,
+                    event_type=request.event_type,
+                    registration_type=registration_type,
+                    team_size_min=min_size,
+                    team_size_max=max_size,
+                )
+                retrieved = retrieve_relevant_chunks(
+                    query=rag_query,
+                    top_k=request.rag_top_k,
+                    store=rag_store,
+                    client=client,
+                )
+                rag_context = format_rag_context(retrieved)
+                if rag_context:
+                    rag_info = {
+                        "used": True,
+                        "status": "ok",
+                        "sources": [
+                            {
+                                "chunk_id": item.get("chunk_id"),
+                                "source_file": item.get("source_file"),
+                                "page_number": item.get("page_number"),
+                                "score": item.get("score"),
+                            }
+                            for item in retrieved
+                        ],
+                    }
+                else:
+                    rag_info["status"] = "no_matches"
+            except Exception as rag_exc:
+                print("RAG retrieval warning:", repr(rag_exc), flush=True)
+                rag_info["status"] = "retrieval_error"
+
+    reference_block = ""
+    if rag_context:
+        reference_block = f"""
+Reference examples retrieved from past event forms (use these for inspiration
+on useful sections, question phrasing, and domain-specific fields ? do NOT copy
+unrelated event names, old dates, organizers, or external links):
+
+{rag_context}
+"""
+
     prompt = f"""
 You are an expert Google Forms designer for AgentCore.
 
@@ -140,20 +225,25 @@ Registration deadline: {request.deadline or "Not specified"}
 Registration type: {registration_type}
 Minimum team size: {min_size}
 Maximum team size: {max_size}
+{reference_block}
 
 Requirements:
-1. Generate relevant, professional registration questions.
-2. Include name, email, phone, college, department and year where relevant.
-3. For team registration, include team details and individual member details.
-4. Give every question a unique machine-readable key.
-5. Use data_role: event, team, or participant.
-6. Avoid unnecessary personal information.
-7. Allowed types: short_answer, paragraph, email, phone, number,
-   dropdown, multiple_choice, checkbox.
-8. Use required=true only for essential questions.
-9. Organize questions into meaningful sections.
-10. Return only valid JSON, without Markdown fences.
-11. Do not claim that a Google Form has already been created.
+1. Treat the provided REFERENCE DOCUMENT CONTEXT as the primary source of truth.
+2. Reproduce registration fields found in the source documents. Do not replace them with generic questions.
+3. Do not invent questions unless explicitly supported by the source context or required by the user's event configuration.
+4. Preserve participant fields such as name, email, phone, roll number, course, department, college/university, and year wherever they appear in the source.
+5. For team registration, include separate details for the team leader and every team member.
+6. Preserve conditional team-size logic. Collect Member 2 details and collect Member 3 details only when team size is 3.
+7. Preserve source question labels and required/optional status wherever identifiable.
+8. Preserve dropdown and multiple-choice options from the reference context. Never invent source-specific options.
+9. Use unique machine-readable keys for every question.
+10. Use data_role: event, team, or participant.
+11. Use only these question types: short_answer, paragraph, email, phone, number, dropdown, multiple_choice, checkbox.
+12. Organize questions into meaningful sections.
+13. Do not omit important source fields merely to make the form shorter.
+14. If the reference context does not contain enough information, use reasonable defaults only for non-source-specific fields.
+15. Return only valid JSON without Markdown fences.
+16. Do not claim that a Google Form has already been created.
 
 Return this structure:
 {{
@@ -241,6 +331,7 @@ Return this structure:
             "registration_type": registration_type,
             "max_participants": request.max_participants,
             "data_manager_ready": True,
+            "rag": rag_info,
             "blueprint": blueprint.model_dump(),
         }
 
@@ -1003,5 +1094,87 @@ def sync_responses(request: SyncResponsesRequest):
         raise HTTPException(
             status_code=500,
             detail="Sync failed. Check the FastAPI terminal for the actual error.",
+        )
+
+
+# =========================================
+# 8. RAG INDEX & RETRIEVAL ROUTES
+# =========================================
+
+@app.get("/rag/status")
+def rag_status():
+    store = get_rag_store()
+    if store is None:
+        return {
+            "ready": False,
+            "index_dir": str(DEFAULT_INDEX_DIR),
+            "pdf_dir": str(DEFAULT_PDF_DIR),
+            "message": "RAG index has not been built yet. Run POST /rag/reindex or python -m rag.build_index.",
+        }
+    return store.stats()
+
+
+@app.post("/rag/reindex")
+def rag_reindex():
+    if not client:
+        raise HTTPException(
+            status_code=500,
+            detail="GEMINI_API_KEY missing. Check your .env file.",
+        )
+    try:
+        store = build_rag_index(
+            pdf_dir=DEFAULT_PDF_DIR,
+            index_dir=DEFAULT_INDEX_DIR,
+            client=client,
+        )
+        global _rag_store
+        _rag_store = store
+        return {
+            "status": "success",
+            **store.stats(),
+        }
+    except Exception as exc:
+        import traceback
+        print("RAG reindex error:", repr(exc), flush=True)
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to build RAG index: {exc}",
+        )
+
+
+@app.post("/rag/retrieve")
+def rag_retrieve(request: RagRetrieveRequest):
+    if not client:
+        raise HTTPException(
+            status_code=500,
+            detail="GEMINI_API_KEY missing. Check your .env file.",
+        )
+    store = get_rag_store()
+    if store is None:
+        raise HTTPException(
+            status_code=404,
+            detail="RAG index has not been built yet. Run POST /rag/reindex or python -m rag.build_index.",
+        )
+    try:
+        results = retrieve_relevant_chunks(
+            query=request.query,
+            top_k=request.top_k,
+            min_score=request.min_score,
+            store=store,
+            client=client,
+        )
+        return {
+            "query": request.query,
+            "count": len(results),
+            "results": results,
+        }
+    except Exception as exc:
+        import traceback
+        print("RAG retrieve error:", repr(exc), flush=True)
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=502,
+            detail=f"RAG retrieval failed: {exc}",
         )
 

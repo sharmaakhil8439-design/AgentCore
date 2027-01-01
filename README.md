@@ -41,13 +41,6 @@ AgentCore/
 ├── workspace_manager.py      # Workspace management
 ├── .gitignore
 └── README.md
-```
-
-## 🔐 Security
-
-- Keep API keys and OAuth credentials private.
-- Never commit `.env` files, Google tokens, or credential files.
-- Configure secrets securely before deployment.
 
 ## 📌 Project Status
 

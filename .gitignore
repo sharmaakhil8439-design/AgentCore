@@ -35,3 +35,5 @@ token_backup.json
 
 # Backup files
 backup main.py
+source_pdfs/
+rag_index/
